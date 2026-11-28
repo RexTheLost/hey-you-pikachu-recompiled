@@ -556,6 +556,16 @@ namespace {
         // Per frame on the present thread: controllers -> panel or the N64 pad.
         void updateInput(XrTime time) {
             readPad(time);
+            if (hyp::vr_yard::title_active() && haveReference) {
+                hyp::vr_yard::Hand hs[2];
+                for (int h = 0; h < 2; h++) {
+                    hs[h].valid = pad.aimValid[h];
+                    const V3 w = standWorld(pad.aim[h].position);
+                    hs[h].pos[0] = w.x; hs[h].pos[1] = w.y; hs[h].pos[2] = w.z;
+                    hs[h].grab = pad.squeeze[h] > 0.5f || pad.trigger[h] > 0.5f;
+                }
+                hyp::vr_yard::set_hands(hs, unitsPerMetre);
+            }
             const float dt = (lastInputTime != 0) ? std::clamp((time - lastInputTime) / 1e9f, 0.0f, 0.1f) : 0.0f;
             lastInputTime = time;
 
@@ -850,6 +860,16 @@ namespace {
         }
 
         // Head pose -> per-eye matrices for RT64 (relative to the starting head position and facing).
+        // ---------- title play area: the player stands in the 3D yard (vr_yard) ----------
+        // XR local space (recentred: refPos/refYaw) -> title world: the recentre pose is STAND_EYE_HEIGHT_M above
+        // the yard ground at STAND_ORIGIN, facing +X. XR axes (x right, y up, z back) -> world (z right, y up, x forward).
+        V3 standWorld(const XrVector3f& p) const {
+            const V3 l = mul(rot_y(-refYaw), V3{ p.x - refPos.x, p.y - refPos.y, p.z - refPos.z });
+            const float* o = hyp::vr_yard::STAND_ORIGIN;
+            return { o[0] - l.z * unitsPerMetre, o[1] + (hyp::vr_yard::STAND_EYE_HEIGHT_M + l.y) * unitsPerMetre, o[2] + l.x * unitsPerMetre };
+        }
+
+
         void locate(XrTime time) {
             XrViewLocateInfo li{ XR_TYPE_VIEW_LOCATE_INFO };
             li.viewConfigurationType = XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -920,6 +940,29 @@ namespace {
                 }
                 for (int j = 0; j < 3; j++) m[12 + j] = -(t.x * rc.m[0][j] + t.y * rc.m[1][j] + t.z * rc.m[2][j]);
                 m[15] = 1.0f;
+
+                if (hyp::vr_yard::title_active()) {
+                    // Standing in the yard: eye pose in title world (upright, not tied to the title camera's
+                    // tilt), then eyeFromCamera = (title camera -> world) * (world -> eye).
+                    const V3 ew = standWorld(p.position);
+                    M3 rot;                                                          // eye axes in world (columns)
+                    for (int j = 0; j < 3; j++) {
+                        rot.m[0][j] = -rc.m[2][j];
+                        rot.m[1][j] = rc.m[1][j];
+                        rot.m[2][j] = rc.m[0][j];
+                    }
+                    float w2e[16] = {};
+                    for (int i = 0; i < 3; i++) for (int j = 0; j < 3; j++) w2e[i * 4 + j] = rot.m[i][j];
+                    for (int j = 0; j < 3; j++) w2e[12 + j] = -(ew.x * rot.m[0][j] + ew.y * rot.m[1][j] + ew.z * rot.m[2][j]);
+                    w2e[15] = 1.0f;
+                    const float* c2w = hyp::vr_yard::TITLE_CAMERA_TO_WORLD;
+                    for (int i = 0; i < 4; i++)
+                        for (int j = 0; j < 4; j++) {
+                            float acc = 0;
+                            for (int k = 0; k < 4; k++) acc += c2w[i * 4 + k] * w2e[k * 4 + j];
+                            m[i * 4 + j] = acc;
+                        }
+                }
 
                 // 4:3 frustum: the headset's horizontal field, the matching vertical one around its centre.
                 const float l = std::tan(views[e].fov.angleLeft), r = std::tan(views[e].fov.angleRight);

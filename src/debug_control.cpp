@@ -19,6 +19,7 @@
 #include "hyp_motion.h"
 #include "hyp_vru.h"
 #include "vr/hyp_vr.h"
+#include "vr/vr_yard.h"
 
 namespace {
     using clock_type = std::chrono::steady_clock;
@@ -124,6 +125,10 @@ namespace {
             if (hyp::asr::read_wav(path, pcm)) hyp::vru::mic_dictate_inject(std::move(pcm));   // next VR report recording
         } else if (cmd == "vrswap") {
             hyp::vr::toggle_swap_eyes();      // VR debug: the right eye goes into the framebuffer fbshot reads
+        } else if (cmd == "yardtoss") {
+            int item = 0; float vx = 0, vy = 0, vz = 0;
+            in >> item >> vx >> vy >> vz;
+            hyp::vr_yard::debug_toss(item, vx, vy, vz);      // VR title yard: throw an item (m/s, title world)
         } else if (cmd == "micreopen") {
             hyp::vru::mic_reopen();
         } else if (cmd == "save") {

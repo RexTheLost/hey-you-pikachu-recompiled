@@ -148,9 +148,38 @@ YARD TITLE (2026-11-27, replaces the 2.5D plan for the title)
   shift} at 0x800F1D30, type per id at 0x8009A754 (types at 0x8009A6F4: bits/min/max). Day count = u16
   at save +0x18. scratch hyp_save_edit.py fixes the CRC. The test save that reaches the yard unlock is
   D:\AI\scratch\tmp\hyp-save-backup\old.bin (24-28 A presses from Continue).
-- NEXT (user's answers): the yard becomes the title play area with Pikachu and Butterfree; food, balls/
-  toys and garden vegetables lying around to grab, carry and throw (trigger) while players calibrate;
-  Pikachu chases balls and eats food. PC keeps the painting.
+- The logo: the yard is injected in front of the logo's G_TEXTURE (first G_TEXTURE after the projection
+  that follows a painting rectangle), so the logo/menu/HUD draw over it; frames without 0x0100C890 are
+  left alone. The title sends two full frame lists alternately (8019C9F0 / 801A8A00, each followed by a
+  14-command task): object setup lists are double-buffered too (object + 0x4A0 / + 0x4E0).
+
+TITLE PLAY AREA (2026-11-28, VR only; PC keeps the painting)
+- Standing in the yard (hyp_vr.cpp locate, vr_yard::title_active()): the eyes are placed in title world
+  instead of offset from the game camera: the recentre pose is STAND_EYE_HEIGHT_M (1.6 m) above the yard
+  ground at STAND_ORIGIN (the ground under the title camera), facing +X, upright. eyeFromCamera =
+  TITLE_CAMERA_TO_WORLD (the title camera is fixed) * world->eye. Hands (aim poses) use the same mapping
+  (standWorld) and go to vr_yard::set_hands every input update (grab = grip or trigger > 0.5).
+- Items (vr_yard.cpp, yard_items.inc): the game's own models from the shared block (segment 1, ROM
+  0x4B4990, already loaded at the title): apple 0102DBC0, beach ball 0102EAA8, strawberry, peach, banana,
+  corn, carrot, cabbage, potato, onion, radish, mushroom (all 146 shared models: scratch seg1_textured.png;
+  also Poke Balls, melon, toolbox, flowers). Drawn after the yard pieces (G_MTX scale 0.01 * rotation +
+  position). 12 spawn in an arc 0.55-0.75 m in front of the player's feet.
+- Physics: gravity 9.8 m/s^2 x units/m, ground bounce (ball 0.6, food 0.25), rolling ball, friction,
+  fence box + house box walls (title coords). Grab: nearest item within radius + 12 cm of the hand; let go
+  = throw with the hand's speed over the last 0.1 s. HYP_CONTROL "yardtoss <item> vx vy vz" (m/s) throws
+  one from in front of the eyes (tests); HYP_YARD_DEBUG=1 logs hands and frame counts.
+- Pikachu: items the player has touched become targets once resting (food) or on the ground (ball),
+  within 4 m. The title's own Pikachu (object *0x800760A8: +0x0C rotation deg, +0x18 position) keeps its
+  routine; while chasing, every modelview G_MTX load inside Pikachu's draw calls (top-level part matrices
+  and the segment-7 skinning matrices inside the part lists) gets translate(-game pos) * rotY * translate
+  (our pos), re-applied from each matrix's remembered original (the game doesn't rewrite all of them each
+  frame). Motions through the motion player: walk 187, run 153, eat 52, happy 64. Food is eaten (grows
+  back after 20 s), the ball is kicked; then Pikachu walks back and hyp::motion::stop() returns control.
+  PIKA_HEADING0 = 0 (faces +X at rotation 0; pi made it walk backwards).
+- Tested in the XR Simulator with yardtoss (eat, kick, chase, facing, no streaks). NOT tested: real hand
+  grabbing (simulator hands sit 1.3 m up, out of reach of ground items), Quest performance.
+- Known: some round path markers render black (the yard's glowing markers lose their env colour); the
+  sky and far hills are still the painting.
 
 STILL OPEN
 - The game's 2D HUD/text still sits at the same place in both eyes (head-locked). Later: copy it onto
