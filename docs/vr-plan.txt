@@ -123,6 +123,35 @@ PAINTED SCENES (2026-11-27)
 - Dialogue backgrounds are a saved picture of the 3D room. The real fix there is to find the game code
   that switches to the saved picture, so the room keeps drawing live (Ghidra).
 
+YARD TITLE (2026-11-27, replaces the 2.5D plan for the title)
+- The title painting is the Front Yard garden (Bulbapedia: "On the title screen, the garden features
+  plants that are not available in the game"). The Front Yard is a real 3D level: scene overlay ROM
+  0x10F7F0-0x1426B0 (the bedroom window shows the BACKYARD, scene overlay 0x0DCF60). It unlocks when
+  Play Days open (Oak: "go into the yard... stand in front of the bedroom door"); the yard's front gate
+  starts Play Days.
+- src/vr/vr_yard.cpp draws it at the title (VR builds turn it on; HYP_YARD_TITLE=1/0 forces on/off in
+  any build, used for PC tuning). Each title frame, before RT64 runs the display list:
+  * RDRAM 0x600000: segment 1 = shared materials (ROM 0x4B4990, 0x50700 raw; the title loads the same
+    block at 0x14C2E0). 0x660000: segment 4 = yard level (ROM 0x65F670: u32 packed, u32 size 0x36B40,
+    LH5 data, then 16-byte aligned fixups {u32 offset, u32 segmented value} to the DMA end 0x1AD28;
+    each fixup writes the value). The game leaves RDRAM 0x400000+ unused.
+  * yard_pieces.inc: 189 pieces (segment-4 DL + model->world matrix), captured from in-yard frames with
+    scratch yard_blocks.py (pieces = top-level G_MTX load + G_DL 04xxxxxx; they only use segments 1/4).
+  * The first top-level G_DL 0x0100C890 after the projection (start of Pikachu's objects) is replaced
+    by a G_DL to the injected list: segments, setup DLs 0100C7E0/0100C890, per piece 0100C858 + G_MTX
+    (piece matrix x yard->title transform) + piece DL, title segments back, the replaced command.
+  * Yard -> title transform: p_title = rotY((p_yard - off)/k - cam) + cam, default off (70, 18.431,
+    165), yaw 0, k 1 (yard ground y 21 -> title ground 2.569). HYP_YARD_T="dx dy dz yaw k" overrides.
+- Works on PC and in the XR Simulator (stereo). Still 2D: the logo and the painting's sky.
+- Save editing (tests): EEPROM 512 bytes, file 1 at 0x00, file 2 at 0xF8; +0x08..0x7B = the game's
+  variables (RAM 0x800F24D0), CRC32 of +0x08..0x7B big-endian at +0x7C. Variable table: id -> {offset,
+  shift} at 0x800F1D30, type per id at 0x8009A754 (types at 0x8009A6F4: bits/min/max). Day count = u16
+  at save +0x18. scratch hyp_save_edit.py fixes the CRC. The test save that reaches the yard unlock is
+  D:\AI\scratch\tmp\hyp-save-backup\old.bin (24-28 A presses from Continue).
+- NEXT (user's answers): the yard becomes the title play area with Pikachu and Butterfree; food, balls/
+  toys and garden vegetables lying around to grab, carry and throw (trigger) while players calibrate;
+  Pikachu chases balls and eats food. PC keeps the painting.
+
 STILL OPEN
 - The game's 2D HUD/text still sits at the same place in both eyes (head-locked). Later: copy it onto
   a panel.

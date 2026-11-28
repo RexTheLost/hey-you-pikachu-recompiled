@@ -31,6 +31,7 @@
 #include "hyp_settings.h"
 #include "hyp_trace.h"
 #include "vr_ui.h"
+#include "vr_yard.h"
 
 #define XR_USE_GRAPHICS_API_VULKAN
 #ifdef __ANDROID__
@@ -493,6 +494,7 @@ namespace {
                 return s;
             }();
             const int stage = hyp_current_stage();
+            if (stage == 19 && hyp::vr_yard::enabled()) return false;       // the title draws the 3D yard
             return std::find(stages.begin(), stages.end(), stage) != stages.end();
         }
 
@@ -1255,6 +1257,7 @@ bool hyp::vr::init() {
     }
     g_xr = xr;
     RT64::SetVRInterface(xr);
+    hyp::vr_yard::set_enabled(true);      // title screen: the real 3D Front Yard instead of the painting
     return true;
 }
 

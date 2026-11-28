@@ -106,6 +106,7 @@ target_sources(HeyYouPikachuRecompiled PRIVATE
     ${CMAKE_SOURCE_DIR}/src/vru/vru_picker.cpp
     ${CMAKE_SOURCE_DIR}/src/main/register_overlays.cpp
     ${CMAKE_SOURCE_DIR}/src/main/rt64_render_context.cpp
+    ${CMAKE_SOURCE_DIR}/src/vr/vr_yard.cpp
     ${CMAKE_SOURCE_DIR}/src/game/input.cpp
     ${CMAKE_SOURCE_DIR}/src/runtime_gaps.cpp
     ${CMAKE_SOURCE_DIR}/src/debug_trace.cpp
@@ -198,7 +199,7 @@ if (HYP_ENABLE_VR)
     if (ANDROID)
         add_library(openxr_loader SHARED IMPORTED)
         set_target_properties(openxr_loader PROPERTIES IMPORTED_LOCATION ${OPENXR_ANDROID_LOADER})
-        set(HYP_VR_VERSION "0.3" CACHE STRING "Quest build version (match android/AndroidManifest-vr.xml versionName)")
+        set(HYP_VR_VERSION "0.4" CACHE STRING "Quest build version (match android/AndroidManifest-vr.xml versionName)")
         target_compile_definitions(HeyYouPikachuRecompiled PRIVATE HYP_VR_BUILD HYP_VERSION_NAME="${HYP_VR_VERSION}")
     else()
         set(BUILD_TESTS OFF CACHE BOOL "" FORCE)

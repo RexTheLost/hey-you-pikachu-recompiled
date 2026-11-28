@@ -19,6 +19,7 @@
 #include "hyp_render.h"
 #include "hyp_trace.h"
 #include "vr/hyp_vr.h"
+#include "vr/vr_yard.h"
 
 static uint8_t* debug_rdram = nullptr; // for save_vi_framebuffer
 
@@ -509,6 +510,10 @@ static void run_captures(const uint8_t* rdram, uint32_t dl_addr, uint32_t task_i
 }
 
 void hyp::renderer::RT64Context::send_dl(const OSTask* task) {
+    // Title screen: the real 3D Front Yard instead of the garden painting (VR; HYP_YARD_TITLE=1 anywhere).
+    if (hyp::vr_yard::enabled() && hyp_current_stage() == 19) {
+        hyp::vr_yard::inject(app->core.RDRAM, task->t.data_ptr);
+    }
     run_captures(app->core.RDRAM, task->t.data_ptr, dl_count);
     if (dl_count == 0 && std::getenv("HYP_DL_DUMP") != nullptr) {
         dl_dump_file = std::fopen(std::getenv("HYP_DL_DUMP"), "w");
