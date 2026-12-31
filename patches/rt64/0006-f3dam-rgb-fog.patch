@@ -1,0 +1,76 @@
+diff --git a/src/gbi/rt64_gbi.h b/src/gbi/rt64_gbi.h
+--- a/src/gbi/rt64_gbi.h
++++ b/src/gbi/rt64_gbi.h
+@@ -37,6 +37,7 @@
+         bool ReJ = false;
+         bool computeMVP = false;
+         bool pointLighting = false;
++        bool f3damFog = false;
+     };
+ 
+     struct GBIInstance {
+diff --git a/src/gbi/rt64_gbi.cpp b/src/gbi/rt64_gbi.cpp
+--- a/src/gbi/rt64_gbi.cpp
++++ b/src/gbi/rt64_gbi.cpp
+@@ -507,6 +507,7 @@
+ 
+         // Update the cached GBI to use the instance's flags.
+         gbi.flags = matchingInstance->flags;
++        gbi.flags.f3damFog = (matchingInstance == &F3DAM2_FIFO_2_05);
+ 
+         return &gbi;
+     }
+diff --git a/src/shared/rt64_rsp_fog.h b/src/shared/rt64_rsp_fog.h
+--- a/src/shared/rt64_rsp_fog.h
++++ b/src/shared/rt64_rsp_fog.h
+@@ -12,6 +12,7 @@
+     struct RSPFog {
+         float mul;
+         float offset;
++        uint writeRGB;
+     };
+ #ifdef HLSL_CPU
+ };
+diff --git a/src/hle/rt64_rsp.cpp b/src/hle/rt64_rsp.cpp
+--- a/src/hle/rt64_rsp.cpp
++++ b/src/hle/rt64_rsp.cpp
+@@ -80,6 +80,7 @@
+         vertexColorPDAddress = 0;
+         fog.mul = 0.0f;
+         fog.offset = 0.0f;
++        fog.writeRGB = 0;
+         lookAt.x = { 0.0f, 0.0f, 0.0f };
+         lookAt.y = { 0.0f, 0.0f, 0.0f };
+         otherModeStack[0].L = 0x0;
+@@ -544,7 +545,11 @@
+ 
+         const bool usesFog = (geometryMode & G_FOG);
+         if (usesFog) {
+-            if (fogChanged) {
++            // F3DAM vertex processing tests geometry bits 16 and 13 together.
++            // With G_FOG set, bit 13 routes the fog factor to RGB instead of alpha.
++            const uint32_t writeRGB = curGBI->flags.f3damFog && (geometryMode & 0x2000u);
++            if (fogChanged || fog.writeRGB != writeRGB) {
++                fog.writeRGB = writeRGB;
+                 auto &rspFogVector = workload.drawData.rspFog;
+                 vertexFogIndex = static_cast<uint32_t>(rspFogVector.size());
+                 rspFogVector.emplace_back(fog);
+diff --git a/src/shaders/RSPProcessCS.hlsl b/src/shaders/RSPProcessCS.hlsl
+--- a/src/shaders/RSPProcessCS.hlsl
++++ b/src/shaders/RSPProcessCS.hlsl
+@@ -114,6 +114,15 @@
+         );
+     }
+     
++    // F3DAM can use shade RGB as the fog interpolation factor in the color
++    // combiner, leaving the original alpha available for translucent geometry.
++    if (fogIndex > 0) {
++        if (rspFogVector[fogIndex - 1].writeRGB != 0) {
++            vertexColor.rgb = vertexColor.aaa;
++            vertexColor.a = loadU8(srcCol, normColIndex + 3) / 255.0f;
++        }
++    }
++
+     // HACK: For handling geometry exactly at the near clip plane of the viewport. This hack can
+     // probably be removed once the behavior of the RSP has been reviewed in this case.
+     if (tfPos.w == 0.0f) {

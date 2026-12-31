@@ -1,0 +1,113 @@
+diff --git a/src/gbi/rt64_gbi_f3dex2.cpp b/src/gbi/rt64_gbi_f3dex2.cpp
+--- a/src/gbi/rt64_gbi_f3dex2.cpp
++++ b/src/gbi/rt64_gbi_f3dex2.cpp
+@@ -81,20 +81,24 @@
+                 state->rsp->setSegment((*dl)->p0(2, 4), (*dl)->w1);
+                 break;
+             case G_MW_FOG:
+-                // Only offset 0 is the fog factor. F3DAM (Hey You, Pikachu!) keeps the texture T
+-                // scale at G_MW_FOG + 0x10: its gSPTexture emits G_TEXTURE with S only (T = 0)
+-                // followed by a moveword writing T there. Treating that write as fog fogged every
+-                // model to the fog color, and ignoring it left T = 0 (textures smeared in one axis).
+-                if ((*dl)->p0(0, 16) == 0) {
+-                    state->rsp->setFog((int16_t)((*dl)->p1(16, 16)), (int16_t)((*dl)->p1(0, 16)));
+-                }
+-                else if ((*dl)->p0(0, 16) == 0x10) {
+-                    // F3DAM texture scales are s.15 (0x7FFF ~ 1.0), not F3DEX2's 0.16 (0xFFFF ~ 1.0).
+-                    // This write always directly follows the G_TEXTURE that set S, so convert both here.
+-                    auto &textureState = state->rsp->textureState;
+-                    textureState.sc = (uint16_t)std::min<uint32_t>(uint32_t(textureState.sc) << 1, 0xFFFF);
+-                    textureState.tc = (uint16_t)std::min<uint32_t>(uint32_t((*dl)->p1(0, 16)) << 1, 0xFFFF);
+-                }
++                // F3DAM reuses the fog move-word index for two more DMEM registers.
++                // As in GLideN64's F3DAM_MoveWord, only offset zero changes fog.
++                if (state->ext.interpreter->hleGBI->flags.f3damFog) {
++                    switch ((*dl)->p0(0, 8)) {
++                    case 0x00:
++                        break;
++                    case 0x0C:
++                        state->rsp->textureState.f3damOffset = (*dl)->w1;
++                        return;
++                    case 0x10:
++                        state->rsp->textureState.f3damRowT = (*dl)->w1;
++                        return;
++                    default:
++                        return;
++                    }
++                }
++
++                state->rsp->setFog(int16_t((*dl)->p1(16, 16)), int16_t((*dl)->p1(0, 16)));
+                 break;
+             case G_MW_LIGHTCOL:
+                 state->rsp->setLightColor(((*dl)->p0(0, 16) / 24), (*dl)->w1);
+diff --git a/src/hle/rt64_rsp.h b/src/hle/rt64_rsp.h
+--- a/src/hle/rt64_rsp.h
++++ b/src/hle/rt64_rsp.h
+@@ -127,6 +127,9 @@
+             uint8_t on = 0;
+             uint16_t sc = 0;
+             uint16_t tc = 0;
++            // In F3DAM, G_TEXTURE's sc/tc are the first row of a signed 2x2 matrix.
++            uint32_t f3damRowT = 0;
++            uint32_t f3damOffset = 0;
+         };
+
+         State *state;
+diff --git a/src/hle/rt64_rsp.cpp b/src/hle/rt64_rsp.cpp
+--- a/src/hle/rt64_rsp.cpp
++++ b/src/hle/rt64_rsp.cpp
+@@ -1,6 +1,8 @@
+ //
+ // RT64
+ //
++
++#include <algorithm>
+
+ #include "rt64_rsp.h"
+
+@@ -423,6 +425,14 @@
+         projectionIndex = fbPair.changeProjection(curViewProjIndex, type);
+     }
+
++    // GLideN64's calcF3DAMTexCoords layout, with the RSP's signed VMULF/VMACF
++    // rounding and saturation followed by a saturating VADD in 1/32 texel units.
++    static float f3damTexCoord(int16_t s, int16_t t, int16_t a, int16_t b, int16_t offset) {
++        const int64_t dot = int64_t(a) * s + int64_t(b) * t;
++        const int32_t scaled = int32_t(std::clamp<int64_t>((dot + 0x4000) >> 15, -32768, 32767));
++        return std::clamp(scaled + offset, -32768, 32767) / 32.0f;
++    }
++
+     template<bool addEmptyVelocity>
+     void RSP::setVertexCommon(uint8_t dstIndex, uint8_t dstMax) {
+         const int workloadCursor = state->ext.workloadQueue->writeCursor;
+@@ -630,12 +640,28 @@
+             posScreen.emplace_back((tfPos.xyz / hlslpp::float3(tfPos.w, -tfPos.w, tfPos.w)) * viewport.scale + viewport.translate);
+         }
+
++        const bool f3dam = curGBI->flags.f3damFog;
+         if (usesTextureGen) {
+-            const float TextureSc = static_cast<float>(textureState.sc);
+-            const float TextureTc = static_cast<float>(textureState.tc);
++            // F3DAM uses a unit scale for generated coordinates.
++            const float TextureSc = f3dam ? 65536.0f : static_cast<float>(textureState.sc);
++            const float TextureTc = f3dam ? 65536.0f : static_cast<float>(textureState.tc);
+             for (uint32_t i = dstIndex; i < dstMax; i++) {
+                 tcFloats.emplace_back(TextureSc);
+                 tcFloats.emplace_back(TextureTc);
++            }
++        }
++        else if (f3dam) {
++            // Transform at G_VTX, so later G_MODIFYVTX writes remain absolute.
++            const int16_t a = int16_t(textureState.sc);
++            const int16_t b = int16_t(textureState.tc);
++            const int16_t c = int16_t(textureState.f3damRowT >> 16);
++            const int16_t d = int16_t(textureState.f3damRowT);
++            const int16_t u = int16_t(textureState.f3damOffset >> 16);
++            const int16_t v = int16_t(textureState.f3damOffset);
++            for (uint32_t i = dstIndex; i < dstMax; i++) {
++                const auto &vertex = vertices[i];
++                tcFloats.emplace_back(f3damTexCoord(vertex.s, vertex.t, a, b, u));
++                tcFloats.emplace_back(f3damTexCoord(vertex.s, vertex.t, c, d, v));
+             }
+         }
+         else {

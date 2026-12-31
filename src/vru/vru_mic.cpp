@@ -5,8 +5,8 @@
 //     is held, but sometimes on its own) and the player holds Z (mic_talk_update):
 //     we start keeping the captured audio (plus ~0.3 s from before, so the first
 //     syllable isn't lost).
-//  2. The utterance ends when the player lets go of Z, after ~0.7 s of silence
-//     following speech, or after 5 s.
+//  2. Release Z to recognize the utterance. A full 5 s buffer cancels it.
+//     Pauses between words leave both recording and speech feedback active.
 //  3. While whisper runs, Z stays held for the game (input.cpp asks
 //     mic_talk_update), so it keeps listening; then the matched word is delivered
 //     through the same path as the word picker (say_slot), or a "didn't understand"
@@ -35,7 +35,6 @@ namespace {
     constexpr int rate = hyp::asr::sample_rate;
     constexpr size_t preroll_samples = rate * 3 / 10;
     constexpr size_t block = rate / 50;                         // 20 ms analysis blocks
-    constexpr auto end_silence = std::chrono::milliseconds(700);
     constexpr size_t max_samples = rate * 5;
 
     enum class State { Idle, Recording, Recognizing };
@@ -53,9 +52,10 @@ namespace {
     float noise_floor = 0.003f;
     bool heard_speech = false;
     bool voice_detected = false;   // the voice detector fired (not just a long press)
+    constexpr int speech_blocks = 2;
+    int consecutive_blocks = 0;
+    bool recording_timed_out = false;
     float peak_rms = 0.0f;         // loudest 20 ms block of the current utterance
-    clock_type::time_point last_voice;
-    bool finish_requested = false;
     bool reopen_requested = false; // reopen the capture device (recognizer thread, without the lock)
     std::vector<float> injected;   // test audio for the next utterance
 
@@ -86,10 +86,13 @@ namespace {
         // Twice the background level counts as voice. Headset mics can be quiet:
         // speech peaking at 0.01 over a 0.0045 background is normal for some.
         bool voice = rms > std::max(0.003f, noise_floor * 2.0f);
+        // Require consecutive blocks to filter clicks, then stay busy through pauses.
+        if (state == State::Recording && consecutive_blocks < speech_blocks) {
+            consecutive_blocks = voice ? consecutive_blocks + 1 : 0;
+        }
         if (voice) {
             heard_speech = true;
             if (state == State::Recording) voice_detected = true;
-            last_voice = clock_type::now();
         } else {
             // Track the background level: fall fast, rise slowly.
             noise_floor = rms < noise_floor ? rms : noise_floor * 0.995f + rms * 0.005f;
@@ -116,12 +119,11 @@ namespace {
                 partial_block.clear();
             }
         }
-        if (state == State::Recording) {
-            bool silent_after_speech = heard_speech && clock_type::now() - last_voice > end_silence;
-            if (silent_after_speech || utterance.size() >= max_samples) {
-                finish_requested = true;
-                wake.notify_all();
-            }
+        if (state == State::Recording && utterance.size() >= max_samples) {
+            // A cancelled recording must never deliver a late word.
+            recording_timed_out = true;
+            state = State::Idle;
+            utterance.clear();
         }
     }
 
@@ -231,7 +233,6 @@ namespace {
     // Ends the recording and moves to recognition (under the lock).
     void finish_recording() {
         if (state != State::Recording) return;
-        finish_requested = false;
         // Even if the voice detector never fired, a deliberate press (0.4 s+) with any
         // sound above the background still goes to the recognizer.
 #ifdef __ANDROID__
@@ -280,7 +281,7 @@ namespace {
             bool had_voice = false;
             {
                 std::unique_lock lock{ mutex };
-                wake.wait(lock, [] { return finish_requested || reopen_requested || state == State::Recognizing; });
+                wake.wait(lock, [] { return reopen_requested || state == State::Recognizing; });
                 if (reopen_requested) {
                     reopen_requested = false;
                     std::string name = device_name;
@@ -288,8 +289,6 @@ namespace {
                     reopen_device(name);
                     continue;
                 }
-                if (finish_requested) finish_recording();
-                if (state != State::Recognizing) continue;
                 audio.swap(utterance);
                 had_voice = voice_detected;
             }
@@ -427,16 +426,17 @@ namespace {
 #endif
         heard_speech = false;
         voice_detected = false;
+        partial_block.clear();
+        consecutive_blocks = 0;
+        recording_timed_out = false;
         peak_rms = 0.0f;
-        finish_requested = false;
         state = State::Recording;
         if (!injected.empty()) { // test audio: the whole utterance is already here
             utterance.swap(injected);
             injected.clear();
             heard_speech = true;
             voice_detected = true;
-            finish_requested = true;
-            wake.notify_all();
+            finish_recording();
         }
     }
 }
@@ -446,6 +446,7 @@ void hyp::vru::mic_listen_start() {
     // also starts listening on its own (e.g. after throwing an item) without Z held.
     std::lock_guard lock{ mutex };
     armed = true;
+    recording_timed_out = false;
     if (talk_was_pressed && !press_used && state == State::Idle && status == MicStatus::Ready) {
         press_used = true;
         start_recording();
@@ -502,6 +503,14 @@ bool hyp::vru::mic_talk_update(bool talk_pressed) {
     // into the recording and were "heard" as words. Turn the game down while Talk is held.
     duck_audio = talk_pressed || state == State::Recording;
     return state != State::Idle;
+}
+
+hyp::vru::VoiceStatus hyp::vru::mic_voice_status() {
+    std::lock_guard lock{ mutex };
+    if (!armed) return VoiceStatus::Ready;
+    if (recording_timed_out) return VoiceStatus::Cancel;
+    if (state != State::Idle && consecutive_blocks == speech_blocks) return VoiceStatus::Busy;
+    return VoiceStatus::Start;
 }
 
 void hyp::vru::mic_set_clip_dir(const std::string& dir) {

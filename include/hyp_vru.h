@@ -1,6 +1,7 @@
 #ifndef HYP_VRU_H
 #define HYP_VRU_H
 
+#include <cstdint>
 #include <filesystem>
 #include <string>
 #include <vector>
@@ -64,6 +65,9 @@ namespace hyp::vru {
     // Called with the player's own talk button (Z) every input poll; returns true
     // while the mic needs Z held for the game (finishing / recognizing an utterance).
     bool mic_talk_update(bool talk_pressed);
+    // OSVoiceHandle status while polling for a word.
+    enum class VoiceStatus : uint8_t { Ready = 0, Start = 1, Cancel = 3, Busy = 5 };
+    VoiceStatus mic_voice_status();
     std::string mic_last_heard(double max_age_seconds); // "" if nothing recent
     // Voice log: stdout plus data/voice.log (rewritten each launch), for troubleshooting.
     void voice_log(const char* fmt, ...);

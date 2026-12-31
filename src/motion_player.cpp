@@ -28,6 +28,7 @@
 
 extern "C" void func_800120AC(uint8_t* rdram, recomp_context* ctx);
 extern "C" void func_8000F404(uint8_t* rdram, recomp_context* ctx);
+extern "C" void func_80008DE8(uint8_t* rdram, recomp_context* ctx);
 
 namespace {
     constexpr gpr PIKACHU_OBJ = (gpr)(int32_t)0x800760A8u;
@@ -86,6 +87,52 @@ namespace {
         if ((int16_t)MEM_H(0x34, obj) != PIKACHU_TYPE) return 0;
         gpr ext = (gpr)(int32_t)MEM_W(0x54, obj);
         return ext == 0 ? 0 : obj;
+    }
+
+    bool is_lightning_effect(uint8_t* rdram, gpr root, int motion) {
+        const int type = MEM_H(0x34, root);
+        // Thunderbolt's branches emit impact sparks even after Pikachu returns to idle.
+        if (type == 0xA5) return true;
+
+        // Thunder, Thunderbolt and Thundershock each have a separate failure motion.
+        switch (motion) {
+            case 47: case 49: case 51:
+                return type == 0xA6 || type == 0xA2;
+            case 46: case 48: case 50:
+                if (type == 0) {
+                    // Branching bolts have an untyped parent with a 0x9B controller.
+                    gpr child = (int32_t)MEM_W(0x2C, root);
+                    return child && MEM_H(0x34, child) == 0x9B;
+                }
+                return type == 0xA1 || (type >= 0xA3 && type <= 0xA7) || type == 0xA9;
+            default:
+                return false;
+        }
+    }
+
+    // Attack scripts create effects in the default world passes even when
+    // Pikachu is in a separate update (80009344) and draw (80009548) group.
+    // Inherit only those two bits. Ordinary world effects already match.
+    void sync_lightning_passes(uint8_t* rdram, const recomp_context* ctx, gpr pika, int motion) {
+        constexpr gpr list_head = (gpr)(int32_t)0x800AE3B0u;
+        constexpr int pass_mask = 0x4000 | 0x2000;
+        const int passes = MEM_H(0x36, pika) & pass_mask;
+        if (!passes) return;
+
+        // Walk the live list without disturbing the game's iterator.
+        for (gpr node = (int32_t)MEM_W(0, list_head); node; node = (int32_t)MEM_W(8, node)) {
+            gpr root = (int32_t)MEM_W(0, node);
+            if (!root) continue;
+            const int flags = MEM_H(0x36, root);
+            if (!(flags & 1) || (flags & (pass_mask | 0x30))) continue;
+
+            if (!is_lightning_effect(rdram, root, motion)) continue;
+
+            recomp_context local = *ctx;
+            local.r4 = root;
+            local.r5 = passes;
+            func_80008DE8(rdram, &local);
+        }
     }
 
     double motion_length(uint8_t* rdram, int motion) {
@@ -176,6 +223,7 @@ void hyp::motion::game_tick(unsigned char* rdram_, void* ctx_) {
     gpr ext = (gpr)(int32_t)MEM_W(0x54, obj);
     int motion = (int16_t)MEM_H(0xFC, ext);
     motion_now = motion;
+    sync_lightning_passes(rdram, ctx, obj, motion);
 
     if (clear_requested.exchange(false)) {
         std::lock_guard lock{ queue_mutex };
