@@ -1,6 +1,6 @@
 """apk_add.py <base.apk> <out.apk> <classes.dex> <lib dir>
 Copy the aapt2 output and add classes.dex and lib/<abi>/*.so (compressed; the manifest sets
-extractNativeLibs). Entries aapt2 stored uncompressed (the voice model) stay stored."""
+extractNativeLibs). Entries aapt2 stored uncompressed stay stored."""
 import os
 import sys
 import zipfile

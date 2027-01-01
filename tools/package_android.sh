@@ -2,8 +2,7 @@
 # Pack build/android/libmain.so + SDL + the Java side (android/) into a signed APK without
 # Gradle: aapt2 (resources + manifest), javac + d8 (classes.dex), zipalign, apksigner.
 #   tools/package_android.sh        -> build/android/HeyYouPikachu.apk
-# The voice model is downloaded by the app on first start (HYP_APK_MODEL=1 packs it in as an
-# uncompressed asset instead). The ROM is never packed: the player picks their own copy.
+# Include offline speech assets. The player supplies their own ROM.
 set -e
 SDK=${ANDROID_SDK:-D:/AI/tools/android-sdk}
 NDK=${ANDROID_NDK:-$SDK/ndk/28.1.13356709}
@@ -14,15 +13,14 @@ KEYSTORE=${HYP_KEYSTORE:-"$APPDATA/Godot/keystores/debug.keystore"}   # Android 
 STRIP=$NDK/toolchains/llvm/prebuilt/windows-x86_64/bin/llvm-strip.exe
 CXXSHARED=$NDK/toolchains/llvm/prebuilt/windows-x86_64/sysroot/usr/lib/aarch64-linux-android/libc++_shared.so
 OUT=build/android/apk
-MODEL=models/ggml-base.en.bin
 
 rm -rf "$OUT"
 mkdir -p "$OUT/res" "$OUT/gen" "$OUT/classes" "$OUT/assets" "$OUT/lib/arm64-v8a"
 
 # Resources + manifest
 "$BT/aapt2.exe" compile --dir android/res -o "$OUT/res/res.zip"
-# HYP_APK_MODEL=1 packs the voice model in (a 150 MB APK); by default the app downloads it once.
-if [ "$HYP_APK_MODEL" = "1" ]; then cp "$MODEL" "$OUT/assets/ggml-base.en.bin"; fi
+cp -R build/android/data/models/zipformer "$OUT/assets/"
+cp -R src/vru/zipformer/licenses "$OUT/assets/"
 "$BT/aapt2.exe" link -o "$OUT/base.apk" -I "$JAR" --manifest android/AndroidManifest.xml \
     --java "$OUT/gen" -A "$OUT/assets" -0 bin --min-sdk-version 26 --target-sdk-version 35 \
     "$OUT/res/res.zip"
@@ -35,7 +33,7 @@ CLASSES=$(cd "$OUT/classes" && find . -name "*.class" | sed 's|^\./||')
 (cd "$OUT/classes" && cmd //c "$(cygpath -w "$BT/d8.bat")" --release --min-api 26 --lib "$(cygpath -w "$JAR")" --output .. $CLASSES)
 
 # Native libraries (stripped of debug info)
-for so in build/android/libmain.so build/android/libSDL2.so "$CXXSHARED"; do
+for so in build/android/libmain.so build/android/libSDL2.so build/android/voice/lib/*.so "$CXXSHARED"; do
     "$STRIP" --strip-unneeded -o "$OUT/lib/arm64-v8a/$(basename "$so")" "$so"
 done
 

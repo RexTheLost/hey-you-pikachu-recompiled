@@ -619,7 +619,7 @@ int main(int argc, char** argv) {
         const auto& s = hyp::settings::get();
         hyp::audio::set_volume(s.muted ? 0.0f : s.volume / 100.0f);
         // Microphone speech recognition (loads the model in the background).
-        hyp::vru::mic_init(data_dir / "models" / "ggml-base.en.bin", s.microphone);
+        hyp::vru::mic_init(data_dir / "models" / "zipformer", s.microphone);
     }
     // The game's audio thread makes one 184-sample frame per AI buffer-completion event
     // (~174/s at 32 kHz), not one per video frame: pace AI events by buffer consumption.

@@ -14,7 +14,7 @@
     <uses-feature android:name="android.hardware.microphone" android:required="false" />
 
     <uses-permission android:name="android.permission.RECORD_AUDIO" />
-    <uses-permission android:name="android.permission.INTERNET" /> <!-- the one-time voice model download -->
+    <uses-permission android:name="android.permission.INTERNET" /> <!-- app updates and optional crash reports -->
     <uses-permission android:name="android.permission.VIBRATE" />
     <uses-permission android:name="android.permission.REQUEST_INSTALL_PACKAGES" /> <!-- self-update (Updater.java) -->
 

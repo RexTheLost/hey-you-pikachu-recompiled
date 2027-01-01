@@ -209,7 +209,7 @@ namespace {
         switch (hyp::vru::mic_status()) {
             case hyp::vru::MicStatus::Ready: status = L"Speech recognition ready: hold Z, say a word, let go"; break;
             case hyp::vru::MicStatus::Loading: status = L"Speech recognition: loading the speech model…"; break;
-            case hyp::vru::MicStatus::NoModel: status = L"Speech model missing: put ggml-base.en.bin in data\\models"; break;
+            case hyp::vru::MicStatus::NoModel: status = L"Check speech model in data\\models\\zipformer"; break;
             case hyp::vru::MicStatus::NoMicrophone: status = L"Could not open this microphone"; break;
         }
         AppendMenuW(mic_menu, MF_STRING | MF_GRAYED, 0, status);

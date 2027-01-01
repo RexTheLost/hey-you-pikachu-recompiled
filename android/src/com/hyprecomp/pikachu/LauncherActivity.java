@@ -29,26 +29,21 @@ import java.util.zip.ZipInputStream;
 import java.io.OutputStream;
 import java.net.HttpURLConnection;
 import java.net.URL;
-import java.security.MessageDigest;
+import java.nio.file.StandardCopyOption;
 
 /**
  * First screen. The game itself needs three things before it starts:
  *  - the ROM: picked once with Android's file picker and copied to files/baserom.us.z64
  *    (the game checks it, keeps its own copy in files/data and deletes this one);
- *  - the voice model: unpacked from the APK if it was packed in, else downloaded once from
- *    the whisper.cpp model page (checked by SHA-1); the player can skip it and use Words;
+ *  - the offline voice model, included in the APK;
  *  - the microphone permission (asked once; without it Talk still works with the word list).
  */
 public class LauncherActivity extends Activity {
     private static final int PICK_ROM = 1, ASK_MIC = 2;
     private static final String STORED_ROM = "data/hyp.n64.us.1.0.z64"; // librecomp's stored copy
-    private static final String MODEL = "data/models/ggml-base.en.bin";
-    private static final String MODEL_URL = "https://huggingface.co/ggerganov/whisper.cpp/resolve/main/ggml-base.en.bin";
-    private static final String MODEL_SHA1 = "137c40403d78fd54d454da0f9bd998f78703390c";
-    private static final long MODEL_SIZE = 147964211L;
-
+    private boolean triedVoiceInstall;
     private TextView text;
-    private Button pick, download, skip;
+    private Button pick;
 
     @Override
     protected void onCreate(Bundle state) {
@@ -75,18 +70,6 @@ public class LauncherActivity extends Activity {
         pick.setTextSize(18);
         pick.setOnClickListener(v -> pickRom());
         box.addView(pick);
-        download = new Button(this);
-        download.setText("Download the voice recognizer (148 MB)");
-        download.setTextSize(18);
-        download.setOnClickListener(v -> downloadModel());
-        box.addView(download);
-        skip = new Button(this);
-        skip.setText("Skip: use the word list instead");
-        skip.setOnClickListener(v -> {
-            getPreferences(MODE_PRIVATE).edit().putBoolean("skip_model", true).apply();
-            next();
-        });
-        box.addView(skip);
         setContentView(box);
         if (file(CRASH).exists() && file(CRASH).lastModified() < installedAt()) {
             // From a version installed before this one: not news any more.
@@ -309,18 +292,9 @@ public class LauncherActivity extends Activity {
             return;
         }
         pick.setVisibility(View.GONE);
-        download.setVisibility(View.GONE);
-        skip.setVisibility(View.GONE);
-        if (!file(MODEL).exists() && !getPreferences(MODE_PRIVATE).getBoolean("skip_model", false)) {
-            if (hasModelAsset()) {
-                unpackModel();
-            } else {
-                text.setText("Pikachu understands you through a speech recognizer that runs on the phone "
-                    + "(whisper, works offline). It is downloaded once from huggingface.co.\n"
-                    + "Without it, tap Words to pick what to say.");
-                download.setVisibility(View.VISIBLE);
-                skip.setVisibility(View.VISIBLE);
-            }
+        if (!triedVoiceInstall) {
+            triedVoiceInstall = true;
+            installVoice();
             return;
         }
         if (checkSelfPermission(Manifest.permission.RECORD_AUDIO) != PackageManager.PERMISSION_GRANTED
@@ -389,87 +363,27 @@ public class LauncherActivity extends Activity {
         }
     }
 
-    private boolean hasModelAsset() {
-        try (InputStream in = getAssets().open("ggml-base.en.bin")) {
-            return true;
-        } catch (Exception e) {
-            return false;
-        }
-    }
-
-    private void downloadModel() {
-        download.setVisibility(View.GONE);
-        skip.setVisibility(View.GONE);
-        text.setText("Downloading the voice recognizer...");
+    private void installVoice() {
+        text.setText("Preparing offline voice recognition…");
         new Thread(() -> {
-            File out = file(MODEL);
-            File tmp = new File(out.getPath() + ".part");
-            String err = null;
             try {
-                out.getParentFile().mkdirs();
-                HttpURLConnection c = (HttpURLConnection) new URL(MODEL_URL).openConnection();
-                c.setInstanceFollowRedirects(true);
-                c.setConnectTimeout(20000);
-                c.setReadTimeout(30000);
-                if (c.getResponseCode() != 200) throw new Exception("server said " + c.getResponseCode());
-                MessageDigest sha = MessageDigest.getInstance("SHA-1");
-                try (InputStream in = c.getInputStream(); OutputStream os = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[1 << 16];
-                    long got = 0, shown = 0;
-                    for (int n; (n = in.read(buf)) > 0; ) {
-                        os.write(buf, 0, n);
-                        sha.update(buf, 0, n);
-                        got += n;
-                        if (got - shown > (2 << 20)) {
-                            shown = got;
-                            final int pct = (int) (100 * got / MODEL_SIZE);
-                            runOnUiThread(() -> text.setText("Downloading the voice recognizer... " + pct + "%"));
-                        }
+                File dir = file("data/models/zipformer");
+                Files.createDirectories(dir.toPath());
+                long version = installedAt();
+                boolean update = getPreferences(MODE_PRIVATE).getLong("voice_install", -1) != version;
+                for (String name : getAssets().list("zipformer")) {
+                    File dest = new File(dir, name);
+                    if (!update && dest.isFile()) continue;
+                    try (InputStream input = getAssets().open("zipformer/" + name)) {
+                        Files.copy(input, dest.toPath(), StandardCopyOption.REPLACE_EXISTING);
                     }
                 }
-                StringBuilder hex = new StringBuilder();
-                for (byte b : sha.digest()) hex.append(String.format("%02x", b));
-                if (!hex.toString().equals(MODEL_SHA1)) throw new Exception("the file was damaged, try again");
-                if (!tmp.renameTo(out)) throw new Exception("couldn't save it");
+                getPreferences(MODE_PRIVATE).edit().putLong("voice_install", version).apply();
             } catch (Exception e) {
-                tmp.delete();
-                err = e.getMessage();
+                android.util.Log.w("HYP", "Voice setup failed, Words still available", e);
             }
-            final String error = err;
             runOnUiThread(() -> {
-                next();
-                if (error != null) text.setText("Download failed: " + error + "\n\n" + text.getText());
-            });
-        }).start();
-    }
-
-    private void unpackModel() {
-        text.setText("Unpacking the voice recognizer (once, about 140 MB)...");
-        new Thread(() -> {
-            File out = file(MODEL);
-            File tmp = new File(out.getPath() + ".part");
-            boolean ok = false;
-            try {
-                out.getParentFile().mkdirs();
-                try (InputStream in = getAssets().open("ggml-base.en.bin");
-                     OutputStream os = new FileOutputStream(tmp)) {
-                    byte[] buf = new byte[1 << 20];
-                    for (int n; (n = in.read(buf)) > 0; ) os.write(buf, 0, n);
-                }
-                ok = tmp.renameTo(out);
-            } catch (Exception e) {
-                tmp.delete();
-            }
-            final boolean done = ok;
-            runOnUiThread(() -> {
-                if (!done) {
-                    // The game still runs: Talk falls back to the word list.
-                    getPreferences(MODE_PRIVATE).edit().putBoolean("no_model", true).apply();
-                    startActivity(new Intent(this, HypActivity.class));
-                    finish();
-                } else {
-                    next();
-                }
+                if (!isFinishing() && !isDestroyed()) next();
             });
         }).start();
     }

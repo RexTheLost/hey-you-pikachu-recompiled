@@ -8,8 +8,8 @@
 //  - vruLoadSet registers the active dictionary: osVoiceClearDictionary, then
 //    osVoiceSetWord per word. Slot index = registration order.
 //  - vruPoll (0x800409CC) calls osVoiceStartReadData when the talk button (Z)
-//    is held, then osVoiceGetReadData every frame. 0xC + status 0 = "keep
-//    waiting"; 0 = result ready (OSVoiceData copied, answer[0] used).
+//    is held, then osVoiceGetReadData every frame. 0xC means keep polling;
+//    the handle status drives live feedback. Return 0 only for a final result.
 //  - voiceGetEvent (0x80012508) accepts a result if distance[0] <= 2000 and
 //    voice_level >= 200.
 #include <algorithm>
@@ -24,6 +24,7 @@
 #include "hyp_vru.h"
 
 namespace {
+    using hyp::vru::VoiceStatus;
     constexpr gpr VRU_ID_WORD = (gpr)(int32_t)0x8009D990u;   // id read by osVoiceInit; vruInit wants 1
     constexpr gpr WORD_TABLE = (gpr)(int32_t)0x8010452Cu;    // {char* name, u16* voice, u32 category, u32 action}
     constexpr int WORD_TABLE_COUNT = 640;
@@ -88,11 +89,13 @@ namespace {
     std::map<std::vector<uint16_t>, std::string> names_by_blob; // built from the game's word table
     std::vector<hyp::vru::DictionaryWord> dict;
     unsigned dict_generation = 0;
+    uint64_t listen_id = 0;
 
     bool is_listening = false;
     std::chrono::steady_clock::time_point listen_start;
 
     int pending_slot = -1;
+    bool pending_mic = false;     // bound to a live osVoiceStartReadData session
     bool pending_reject = false;   // mic heard something that matched no word
     std::chrono::steady_clock::time_point pending_since;
 
@@ -166,8 +169,8 @@ namespace {
         return -1;
     }
 
-    void set_status(uint8_t* rdram, gpr handle, uint8_t status) {
-        MEM_B(HANDLE_STATUS, handle) = status;
+    void set_status(uint8_t* rdram, gpr handle, VoiceStatus status) {
+        MEM_B(HANDLE_STATUS, handle) = static_cast<uint8_t>(status);
     }
 }
 
@@ -179,10 +182,29 @@ std::vector<hyp::vru::DictionaryWord> hyp::vru::dictionary(unsigned* generation)
     return dict;
 }
 
+std::vector<std::vector<uint16_t>> hyp::vru::active_records(ListenSession session) {
+    std::lock_guard lock{ mutex };
+    if (!is_listening || session.dictionary != dict_generation || session.id != listen_id) return {};
+    return dict_blobs;
+}
+
+bool hyp::vru::submit_mic_result(ListenSession session, int slot) {
+    std::lock_guard lock{ mutex };
+    if (!is_listening || session.dictionary != dict_generation || session.id != listen_id ||
+        pending_slot >= 0 || pending_reject || slot < -1 || slot >= (int)dict.size()) return false;
+    pending_slot = slot;
+    pending_reject = slot == -1;
+    pending_mic = true;
+    pending_since = std::chrono::steady_clock::now();
+    return true;
+}
+
 bool hyp::vru::say_slot(int slot) {
     std::lock_guard lock{ mutex };
     if (slot < 0 || slot >= (int)dict.size()) return false;
     pending_slot = slot;
+    pending_mic = false;
+    pending_reject = false;
     pending_since = std::chrono::steady_clock::now();
     if (hyp_trace_enabled()) std::printf("[vru] say slot %d (%s)\n", slot, dict[slot].name.c_str());
     return true;
@@ -209,6 +231,7 @@ bool hyp::vru::say_word(const std::string& word) {
 
 void hyp::vru::say_unrecognized() {
     std::lock_guard lock{ mutex };
+    pending_mic = false;
     pending_slot = -1;
     pending_reject = true;
     pending_since = std::chrono::steady_clock::now();
@@ -216,6 +239,7 @@ void hyp::vru::say_unrecognized() {
 
 bool hyp::vru::talk_button_held() {
     std::lock_guard lock{ mutex };
+    if (pending_mic) return false; // a queued microphone answer must not synthesize a new press
     if (pending_slot < 0 && !pending_reject) return false;
     if (!is_listening && std::chrono::steady_clock::now() - pending_since > talk_timeout) {
         pending_slot = -1; // the game didn't listen; drop it
@@ -296,7 +320,7 @@ extern "C" void osVoiceInit_recomp(uint8_t* rdram, recomp_context* ctx) {
     MEM_W(HANDLE_MQ, handle) = (int32_t)ctx->r4;
     MEM_W(HANDLE_CHANNEL, handle) = (int32_t)ctx->r6;
     MEM_W(HANDLE_MODE, handle) = 0;
-    set_status(rdram, handle, 0);
+    set_status(rdram, handle, VoiceStatus::Ready);
     MEM_W(0, VRU_ID_WORD) = 1;
     if (hyp_trace_enabled()) std::printf("[vru] init channel %d\n", (int)ctx->r6);
     ctx->r2 = 0;
@@ -309,6 +333,7 @@ extern "C" void osVoiceClearDictionary_recomp(uint8_t* rdram, recomp_context* ct
     dict_blobs.clear();
     dict_generation++;
     pending_slot = -1;
+    pending_mic = false;
     pending_reject = false;
     ctx->r2 = 0;
 }
@@ -332,7 +357,7 @@ extern "C" void osVoiceSetWord_recomp(uint8_t* rdram, recomp_context* ctx) {
 extern "C" void osVoiceStartReadData_recomp(uint8_t* rdram, recomp_context* ctx) {
     std::unique_lock lock{ mutex };
     MEM_W(HANDLE_MODE, ctx->r4) = 1;
-    set_status(rdram, ctx->r4, 0);
+    set_status(rdram, ctx->r4, VoiceStatus::Start);
     is_listening = true;
     listen_start = std::chrono::steady_clock::now();
     {
@@ -342,9 +367,10 @@ extern "C" void osVoiceStartReadData_recomp(uint8_t* rdram, recomp_context* ctx)
         hyp::vru::voice_log("[vru] game is listening (set %d, %zu words:%s%s)\n", set, dict.size(), first.c_str(),
                             dict.size() > 12 ? " ..." : "");
     }
+    const hyp::vru::ListenSession session{dict_generation, ++listen_id};
     bool picked = pending_slot >= 0;
     lock.unlock();
-    if (!picked) hyp::vru::mic_listen_start(); // the player is talking: record the mic
+    if (!picked) hyp::vru::mic_listen_start(session); // the player is talking: record the mic
     ctx->r2 = 0;
 }
 
@@ -352,8 +378,13 @@ extern "C" void osVoiceStartReadData_recomp(uint8_t* rdram, recomp_context* ctx)
 extern "C" void osVoiceStopReadData_recomp(uint8_t* rdram, recomp_context* ctx) {
     std::unique_lock lock{ mutex };
     MEM_W(HANDLE_MODE, ctx->r4) = 0;
-    set_status(rdram, ctx->r4, 0);
+    set_status(rdram, ctx->r4, VoiceStatus::Ready);
     is_listening = false;
+    if (pending_mic) {
+        pending_mic = false;
+        pending_slot = -1;
+        pending_reject = false;
+    }
     lock.unlock();
     hyp::vru::voice_log("[vru] game stopped listening\n");
     hyp::vru::mic_listen_stop();
@@ -364,13 +395,19 @@ extern "C" void osVoiceStopReadData_recomp(uint8_t* rdram, recomp_context* ctx) 
 extern "C" void osVoiceGetReadData_recomp(uint8_t* rdram, recomp_context* ctx) {
     gpr handle = ctx->r4;
     gpr data = ctx->r5;
+    // Sample before locking the VRU so we never nest the mic and VRU locks.
+    const auto feedback = hyp::vru::mic_voice_status();
     std::lock_guard lock{ mutex };
 
     auto now = std::chrono::steady_clock::now();
-    bool ready = is_listening && ((pending_slot >= 0 && pending_slot < (int)dict.size()) || pending_reject) &&
-                 now - listen_start >= utterance_delay;
+    const bool pending = (pending_slot >= 0 && pending_slot < (int)dict.size()) || pending_reject;
+    const bool ready = is_listening && pending && now - listen_start >= utterance_delay;
     if (!ready) {
-        set_status(rdram, handle, 0);
+        // vruPoll reads the status even without a result. If a word arrived
+        // early, keep the previous status until the minimum delay expires.
+        if (!pending || !is_listening) {
+            set_status(rdram, handle, is_listening ? feedback : VoiceStatus::Ready);
+        }
         ctx->r2 = CONT_ERR_VOICE_NO_RESPONSE;
         return;
     }
@@ -392,9 +429,10 @@ extern "C" void osVoiceGetReadData_recomp(uint8_t* rdram, recomp_context* ctx) {
 
     pending_slot = -1;
     pending_reject = false;
+    pending_mic = false;
     is_listening = false;
     MEM_W(HANDLE_MODE, handle) = 0;
-    set_status(rdram, handle, 0);
+    set_status(rdram, handle, VoiceStatus::Ready);
     ctx->r2 = 0;
 }
 

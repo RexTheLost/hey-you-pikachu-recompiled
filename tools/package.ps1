@@ -1,5 +1,4 @@
 # Build Release and package a ready-to-run folder + zip (no ROM, no game data).
-# Includes the Whisper speech model (models\ggml-base.en.bin, MIT) for the microphone.
 # Usage (repo root): powershell -File tools\package.ps1
 $ErrorActionPreference = 'Stop'
 $root = Split-Path -Parent $PSScriptRoot
@@ -17,16 +16,14 @@ $stage = Join-Path $root 'build\dist\stage'
 if (Test-Path $stage) { Remove-Item $stage -Recurse -Force }
 New-Item -ItemType Directory -Force (Join-Path $stage 'data\models') | Out-Null
 
-foreach ($f in 'HeyYouPikachuRecompiled.exe', 'SDL2.dll', 'dxil.dll', 'dxcompiler.dll') {
+foreach ($f in 'HeyYouPikachuRecompiled.exe', 'SDL2.dll', 'dxil.dll', 'dxcompiler.dll',
+               'sherpa-onnx-c-api.dll', 'onnxruntime.dll') {
     Copy-Item (Join-Path $bin $f) $stage
 }
 Copy-Item (Join-Path $root 'README.md') $stage
 Copy-Item (Join-Path $root 'COPYING') $stage
-Copy-Item (Join-Path $root 'lib\whisper.cpp\LICENSE') (Join-Path $stage 'LICENSE-whisper.cpp.txt')
-
-$model = Join-Path $root 'models\ggml-base.en.bin'
-if (-not (Test-Path $model)) { throw "speech model missing: download ggml-base.en.bin into models\ (see README)" }
-Copy-Item $model (Join-Path $stage 'data\models')
+Copy-Item (Join-Path $root 'src\vru\zipformer\licenses\*.txt') $stage
+Copy-Item (Join-Path $bin 'data\models\zipformer') (Join-Path $stage 'data\models') -Recurse
 
 New-Item -ItemType Directory -Force $dist | Out-Null
 Copy-Item (Join-Path $stage '*') $dist -Recurse -Force

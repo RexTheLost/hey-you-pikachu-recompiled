@@ -43,7 +43,7 @@ ROM: `D:\AI\Hey You, Pikachu! (USA).z64`
   - Debug: `HYP_AUDIO_DUMP=<file.raw>` writes raw 16-bit stereo at the game rate; `HYP_TRACE` logs per-second production.
 - License: GPL-3.0 (`COPYING`), included in the release zip.
 - Next:
-  - microphone recognizer (Vosk/whisper.cpp, constrained to the current dictionary)
+  - microphone recognizer (Zipformer, constrained to the current dictionary)
   - VRU word picker polish
 
 ## Microcode
@@ -206,7 +206,6 @@ Stability findings:
   - `HYP_PICKER=1`: open the word picker at launch
   - `HYP_FORCE_SAVE_AT=<s>`: trigger the game's save routine (test)
   - `HYP_CONTROL=<file>`: live test control; the game runs lines appended to the file: `press <button> [secs]`, `stick <x> <y> <secs>`, `say <word>`, `speak <wav>`, `save`, `shot <png>`, `quit` (src/debug_control.cpp)
-  - `HYP_ASR_AUDIO_CTX=<n>`: override whisper's encoder window (0 = full 30 s); `HYP_ASR_LOG=1`: whisper/ggml logs
   - `HYP_PRESS` also supports `sup/sdown/sleft/sright` (analog stick)
   - A crash handler prints a symbolized stack with source lines.
   - `tools/capture_window.ps1` captures only the game window.
@@ -243,7 +242,8 @@ Stability findings:
      - `voice_level`: mic RMS, ≥ 200 when audible
      - `voice_time`
    - Needs no game patching, and keeps the game's own thresholds and fallbacks.
-3. **Recognizer:** offline. Either Vosk with a grammar restricted to the current slot names, or whisper.cpp plus fuzzy matching. Also provide a keyboard/menu fallback that injects a chosen slot.
+3. **Recognizer** uses offline keyword spotting constrained to active slots. The picker can inject a chosen slot directly.
+
 
 ## Open questions
 - Set id → scene mapping (which set each scene uses). Find it via `func_80003F30` callers and the overlay.
@@ -260,16 +260,8 @@ Stability findings:
 - Picker tabs: "Say now" (active set, grouped) and "Browse all words" (all 458 spoken forms, read-only, with the sets that use each).
 
 ## Microphone recognizer (src/vru/vru_mic.cpp, src/vru/asr.cpp)
-- whisper.cpp v1.9.4 submodule (lib/whisper.cpp), static CPU build with AVX2/FMA/F16C (`GGML_NATIVE OFF`, so it runs on Haswell+). Model: `data/models/ggml-base.en.bin` (sha1 137c4040...), dev copy in `models/` (gitignored).
-- Push-to-talk follows the game: Z held -> game calls osVoiceStartReadData -> `mic_listen_start` records (with 0.3 s pre-roll). Ends on Z release, 0.7 s silence after speech, or 5 s. While recognizing, `mic_talk_update` keeps Z held so the game keeps listening; the result goes through `say_slot` like the picker, or `say_unrecognized` (distance 3000, which voiceGetEvent rejects).
-- Recognition: greedy decode, `initial_prompt` = active words, `audio_ctx` = max(256, len*50+128) (~0.3 s vs ~0.8 s for the full 30 s window), `max_tokens` 12.
-- Talk button: keyboard Z, controller LB or LT (N64 L moved to Y). The game only gets Xbox controller input while its window has focus; `voice.log` notes focus with each Z press. The title screen starts listening on its own, so recording is tied to the Z press, not to osVoiceStartReadData.
-- Live test with the player (release build, title screen, set 0): Pikachu, Hello, Come here, Good morning, Thunderbolt ("Thunderbault"), I choose you, See you later all matched; Magnemite was heard correctly and rejected (not in set 0) and matches Magnemite against the full list.
-- Real-voice findings (Logi USB headset): speech peaks ~0.005-0.01 RMS over ~0.0045 background, so voice = 2x background (min 0.003), and a 0.4 s+ press with sound above 1.5x background is recognized even without a voice trigger; audio is normalized to ~0.5 peak (max 20x) before whisper.
-- A comma-separated prompt made whisper answer in loops ("flower, flower, ..."); the prompt is now one short sentence per word (`HYP_ASR_PROMPT` 0 = list, 1 = sentences, 2 = none). Repeats of the matched words don't count as extra words.
-- On a miss the log lists the active dictionary; `HYP_MIC_SAVE=<folder>` keeps each utterance as a WAV for offline tests with asr_test.
-- Matching (asr.cpp `match`): letters edit-distance ratio vs a sound-alike key (vowel runs -> class a / e,i,y / o,u; short keys down-weighted); windows of the transcript; penalties for extra words and late position (whisper loops on short clips: "Pikachu, pikachu, pika pika..."). Accept >= 0.66.
-- Tests: `asr_test <model> <wav> phrases...` / `asr_test x --text "<transcript>" phrases...`; Windows TTS clips (System.Speech, David/Zira) of 24 phrases: 46-47/48 correct with 124-458 word vocabularies, all out-of-vocabulary words rejected, ~0.3 s each.
+- See [voice setup and tests](docs/voice.md) for the model, slot mapping, endpoint timing and regression tests.
+- HYP_MIC_SAVE names a directory for optional WAV capture. Keep recordings private.
 - In-game test aid: HYP_CONTROL `speak <file.wav>` presses Z and uses the clip as the utterance (`mic_inject`).
 - `[mic] no speech heard (loudest 0.0000 ...)` means the capture is digital silence: hardware-muted or dead mic (Windows privacy and levels were fine in that case).
 

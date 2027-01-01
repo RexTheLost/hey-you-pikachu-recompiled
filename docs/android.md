@@ -1,6 +1,6 @@
 # Android port
 
-Same recompiled game, RT64 (Vulkan) and whisper.cpp as the PC build, packed as an APK for
+Same recompiled game, RT64 (Vulkan) and Zipformer as the PC build, packed as an APK for
 arm64 phones with Vulkan 1.1 (built for the user's Galaxy S24 FE).
 
 ## Build (Windows host, Git Bash)
@@ -23,17 +23,15 @@ Needs the Android SDK (`D:/AI/tools/android-sdk`: build-tools 36.1.0, platform 3
   - `LauncherActivity`: first start only: pick the ROM (Android file picker, copied to
     `files/baserom.us.z64`; the game validates it, keeps `files/data/hyp.n64.us.1.0.z64` and
     deletes the copy, a wrong file is deleted too so the next start asks again), unpack the
-    voice model to `files/data/models/` (downloaded once from huggingface.co, SHA-1 checked, or
-    unpacked from the APK when built with `HYP_APK_MODEL=1`; Skip = use the word list), ask
-    for the microphone.
+    bundled speech assets to files/data/models/zipformer and ask for microphone permission.
+    The Words picker remains available without permission.
   - `HypActivity`: SDL's activity (loads `c++_shared`, `SDL2`, `main`) + the controls overlay.
   - `ControlsView`: on-screen N64 controller in the side bars of the 4:3 picture, multi-touch:
     stick, TALK (= Z, hold and speak), A, B, C buttons, L, R, Start, Words, Hide. Shows what
     the mic heard. `HypNative` = the JNI calls (`src/android/android_glue.cpp`).
   - Words: a list of the words the game listens for right now (grouped); tapping one says it.
 - Native: `program_dir()` is the app's files dir; graphics are set to 2x N64 resolution, 4:3,
-  no MSAA, high-precision framebuffer off (menu.cpp's non-Windows `attach`). whisper uses 4
-  threads (phones mix fast and slow cores) and armv8.2-a dotprod/fp16.
+  no MSAA, high-precision framebuffer off (menu.cpp's non-Windows `attach`). Zipformer uses one CPU thread.
 - Back gesture is trapped (it would close the game); leave with Home.
 - Background: SDL's APP_WILLENTERBACKGROUND pauses the runtime (patch N64ModernRuntime/0003:
   no VI/AI events, game clock shifted by the paused time) and the audio; on return RT64
